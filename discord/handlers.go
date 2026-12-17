@@ -140,6 +140,8 @@ func (b *Bot) onInteractionCreate(s *bot.Client, i *events.ApplicationCommandInt
 		b.handleScanReactions(s, i, callerID)
 	case "refreshstarboard":
 		b.handleRefreshStarboard(s, i, callerID)
+	case "klbsetup":
+		b.handleKillLeaderboardSetup(s, i, callerID)
 	}
 }
 
@@ -362,7 +364,24 @@ func (b *Bot) handleGarminKill(s *bot.Client, m *discord.Message) {
 	if b.DB != nil {
 		_ = b.DB.LogModAction("discord", m.Author.ID.String(), targetID, "kill", timeoutReason)
 	}
-	sendReply(s, m.ChannelID.String(), m.ID.String(), "Target eliminated.", false, b.Logger)
+	confirmation, err := s.Rest.CreateMessage(m.ChannelID, discord.MessageCreate{
+		Content: "Target eliminated.",
+		Flags:   discord.MessageFlagSuppressEmbeds,
+		MessageReference: &discord.MessageReference{
+			MessageID: &m.ID,
+		},
+	})
+	if err != nil {
+		b.Logger.Error("failed to send Garmin kill confirmation", zap.String("message", m.ID.String()), zap.Error(err))
+		return
+	}
+	if b.DB != nil {
+		if _, err := b.DB.RecordKillLeaderboardEvent(
+			b.Config.DiscordGuildID, m.ID.String(), confirmation.ID.String(), m.Author.ID.String(), time.Now(),
+		); err != nil {
+			b.Logger.Error("failed to record confirmed Garmin kill", zap.String("message", m.ID.String()), zap.Error(err))
+		}
+	}
 }
 
 func (b *Bot) handleGarminContextResetMessage(s *bot.Client, m *discord.Message) {
@@ -446,7 +465,7 @@ var helpPages = []struct {
 	{"Notes", "• `/notes` - List all available notes\n• `/note [name]` - Show a specific note\n• `/note [name] [short_desc] [content]` - Add a note (Manage Server)\n• `/addnote [name] [short_desc] [content]` - Add a new note (Manage Server)\n• `/editnote [name] [short_desc] [content]` - Edit a note (Manage Server)\n• `/renamenote [name] [new_name]` - Rename a note (Manage Server)\n• `/delnote [name]` - Delete a note (Manage Server)\n• All saved notes are available in #app-support"},
 	{"Bot info", "• `/gsm [search]` - Look up phone specifications on GSMArena\n• `/nanoreview [search]` - Look up devices on NanoReview\n• `/technicalcity [search]` - Look up CPUs and GPUs on Technical City\n• `/gsmcompare`, `/nanoreviewcompare`, `/technicalcitycompare` - Compare two devices on one source\n• `/quote` - Turn the previous message into a quote image\n• `/nuke [user]` or reply `garmin nuke them` - Send a cartoon nuke GIF\n• Message Apps > OCR Translate - Read image text and translate it into English\n• `/version [version]` - Show release info\n• `/latest` - Show the latest release\n• `/actions` - Show GitHub Actions build status\n• `/ping` - Check latency to various services"},
 	{"Moderation", "• `/ban [user] [reason]` - Permanently ban a user (Ban Members)\n• `/dban [user] [reason]` - Ban and delete messages\n• `/tban [user] [duration] [reason]` - Temporarily ban a user\n• `/sban [user] [reason]` - Softban a user (Ban Members)\n• `/kick [user] [reason]` - Kick a user (Kick Members)\n• `/timeout [user] [duration] [reason]` - Timeout a user (Moderate Members)\n• `/mute [user] [duration] [reason]` - Timeout alias (Moderate Members)\n• `/warn [user] [reason]` - Warn a user\n• `/warnings [user]` - Show warnings for a user\n• `/unwarn [user] [id]` - Remove a warning from a user\n• `/dehoist [user] [dry]` - Dehoist a user, or omit user to rerun the server (Manage Nicknames)\n• `/approvenick [user]` - Allow a user's next nickname change without dehoisting (Manage Nicknames)\n• `/bulkrole [role] [users]` - Add a lower role to multiple users (Manage Roles required)\n• `/purge [count]` - Delete recent messages (Manage Messages)\n• `/scanreactions` - Scan recent messages for prohibited reactions (Manage Messages)\n\nWarn, unwarn and kill need Moderate Members. Discord Administrator and the server owner have every permission, and the bot will not act on them."},
-	{"Fun and kudos", "• `>>wa [question]` - Ask Wolfram|Alpha (plain math is answered instantly)\n• `>>daily` - Claim your daily kudos every 22h; a longer streak pays more (up to ~22k)\n• `>>lb` - Global kudos leaderboard\n• `>>starlb` - Star leaderboard (starboard + sobboard)\n• `>>slots [bet]` - Spin the slots (default bet 10, 60s cooldown)\n• `>>bj [bet]` - Blackjack vs the dealer with Hit/Stand/Double Down (default bet 10, blackjack pays 6:5, 12s cooldown)\n• `>>rmme [duration] [text]` - Set a reminder, e.g. `>>rmme 45m pizza out`; you get pinged in this channel, or in DMs if it's gone\n\nWrap any `>>` command in `{{...}}` to run it inside a message, e.g. `I am {{>>wa 191cm to feet and inches}} tall`. Multiple blocks run in message order."},
+	{"Fun and kudos", "• `>>wa [question]` - Ask Wolfram|Alpha (plain math is answered instantly)\n• `>>daily` - Claim your daily kudos every 22h; a longer streak pays more (up to ~22k)\n• `>>lb` - Global kudos leaderboard\n• `>>starlb` - Star leaderboard (starboard + sobboard)\n• `>>klb` - Confirmed kill leaderboard (run `/klbsetup` once first)\n• `>>slots [bet]` - Spin the slots (default bet 10, 60s cooldown)\n• `>>bj [bet]` - Blackjack vs the dealer with Hit/Stand/Double Down (default bet 10, blackjack pays 6:5, 12s cooldown)\n• `>>rmme [duration] [text]` - Set a reminder, e.g. `>>rmme 45m pizza out`; you get pinged in this channel, or in DMs if it's gone\n\nWrap any `>>` command in `{{...}}` to run it inside a message, e.g. `I am {{>>wa 191cm to feet and inches}} tall`. Multiple blocks run in message order."},
 	{"Admin and triggers", "**Metrobot AI**\n• `/memory view|append|replace|clear` - View or update shared AI memory (Manage Server)\n• `/ctx-reset`, `ok garmin ctx-reset` or `France Modération ctx-reset` - Forget earlier AI context in this channel (Manage Messages)\n\n**Prefix commands**\nModeration actions can also use `!action [user] [args]`, such as `!ban @user spam`.\n\n**Note triggers**\nType `.notename` to display a note, such as `.help` or `.rules`."},
 }
 

@@ -58,6 +58,8 @@ func (b *Bot) handleSigmaCommand(s *bot.Client, m *discord.Message, content stri
 		b.handleKudosLeaderboard(s, m, userID)
 	case "starlb", "stars":
 		b.handleStarLeaderboard(s, m)
+	case "klb":
+		b.handleKillLeaderboard(s, m)
 	case "slots":
 		b.handleSlots(s, m, userID, args)
 	case "bj":

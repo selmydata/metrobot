@@ -189,7 +189,13 @@ func (b *Bot) scanHistoricalKillLeaderboard(s *bot.Client) killLeaderboardScanSt
 			{name: "public", call: func(id snowflake.ID, before time.Time, limit int) (*discord.GetThreads, error) {
 				return s.Rest.GetPublicArchivedThreads(id, before, limit)
 			}},
-			{name: "joined private", call: func(id snowflake.ID, before time.Time, limit int) (*discord.GetThreads, error) {
+			{name: "private", call: func(id snowflake.ID, before time.Time, limit int) (*discord.GetThreads, error) {
+				page, err := s.Rest.GetPrivateArchivedThreads(id, before, limit)
+				if err == nil {
+					return page, nil
+				}
+				// Fall back to private threads Metrobot has joined when it lacks
+				// permission to enumerate every archived private thread.
 				return s.Rest.GetJoinedPrivateArchivedThreads(id, before, limit)
 			}},
 		} {

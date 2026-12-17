@@ -13,11 +13,11 @@ import (
 )
 
 type killLeaderboardScanStats struct {
-	channels  int
-	messages  int
-	imported  int
+	channels   int
+	messages   int
+	imported   int
 	unresolved int
-	failures  int
+	failures   int
 }
 
 func isKillTriggerContent(content string) bool {
@@ -98,7 +98,7 @@ func (b *Bot) handleKillLeaderboardSetup(s *bot.Client, i *events.ApplicationCom
 	stats := b.scanHistoricalKillLeaderboard(s)
 	if stats.failures > 0 {
 		_ = editDeferredResponse(s, i, fmt.Sprintf(
-			"Historical scan is incomplete: checked %d channels and %d messages, imported %d confirmed kills, and couldn't scan %d channel/thread histories. Grant Metrobot View Channel + Read Message History (and access to private threads where applicable), then rerun `/klbsetup` to continue. The scan is safe to rerun.",
+			"Historical scan is incomplete: checked %d channels and %d messages, imported %d confirmed kills, and couldn't scan %d channel/thread histories. Grant Metrobot View Channel + Read Message History (and access to joined private threads where applicable), then rerun `/klbsetup` to continue. The scan is safe to rerun.",
 			stats.channels, stats.messages, stats.imported, stats.failures,
 		))
 		return
@@ -110,8 +110,8 @@ func (b *Bot) handleKillLeaderboardSetup(s *bot.Client, i *events.ApplicationCom
 	}
 
 	_ = editDeferredResponse(s, i, fmt.Sprintf(
-		"Kill leaderboard initialized. Scanned %d channels/threads and %d messages; imported %d confirmed kills. New successful eliminations will now be counted automatically. Use `>>klb` to view the leaderboard.",
-		stats.channels, stats.messages, stats.imported,
+		"Kill leaderboard initialized. Scanned %d channels/threads and %d messages; imported %d confirmed kills. %d historical confirmations could not be attributed because their source messages were unavailable. New successful eliminations will now be counted automatically. Use `>>klb` to view the leaderboard.",
+		stats.channels, stats.messages, stats.imported, stats.unresolved,
 	))
 }
 
@@ -152,8 +152,12 @@ func (b *Bot) scanHistoricalKillLeaderboard(s *bot.Client) killLeaderboardScanSt
 			name string
 			call func(snowflake.ID, time.Time, int) (*discord.GetThreads, error)
 		}{
-			{name: "public", call: s.Rest.GetPublicArchivedThreads},
-			{name: "private", call: s.Rest.GetPrivateArchivedThreads},
+			{name: "public", call: func(id snowflake.ID, before time.Time, limit int) (*discord.GetThreads, error) {
+				return s.Rest.GetPublicArchivedThreads(id, before, limit)
+			}},
+			{name: "joined private", call: func(id snowflake.ID, before time.Time, limit int) (*discord.GetThreads, error) {
+				return s.Rest.GetJoinedPrivateArchivedThreads(id, before, limit)
+			}},
 		} {
 			before := time.Time{}
 			for {

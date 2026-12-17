@@ -115,6 +115,40 @@ func (b *Bot) handleKillLeaderboardSetup(s *bot.Client, i *events.ApplicationCom
 	))
 }
 
+// trackKillConfirmation handles gateway-delivered confirmations as a second
+// idempotent path. It also recovers a live count if the direct DB write in
+// handleGarminKill encountered a transient failure.
+func (b *Bot) trackKillConfirmation(s *bot.Client, confirmation *discord.Message) {
+	if b.DB == nil || confirmation == nil || s == nil ||
+		confirmation.Author.ID != s.ID() ||
+		!isKillConfirmationContent(confirmation.Content) ||
+		snowflakeString(confirmation.GuildID) != b.Config.DiscordGuildID ||
+		confirmation.MessageReference == nil || confirmation.MessageReference.MessageID == nil {
+		return
+	}
+
+	source, err := s.Rest.GetMessage(confirmation.ChannelID, *confirmation.MessageReference.MessageID)
+	if err != nil {
+		b.Logger.Warn("couldn't resolve source message for live kill confirmation",
+			zap.String("confirmation", confirmation.ID.String()), zap.Error(err))
+		return
+	}
+	if source.Author.ID == 0 || source.Author.Bot || !isKillTriggerContent(source.Content) {
+		return
+	}
+
+	if _, err := b.DB.RecordKillLeaderboardEvent(
+		b.Config.DiscordGuildID,
+		source.ID.String(),
+		confirmation.ID.String(),
+		source.Author.ID.String(),
+		time.Now(),
+	); err != nil {
+		b.Logger.Error("failed to record live kill confirmation",
+			zap.String("confirmation", confirmation.ID.String()), zap.Error(err))
+	}
+}
+
 func (b *Bot) scanHistoricalKillLeaderboard(s *bot.Client) killLeaderboardScanStats {
 	var stats killLeaderboardScanStats
 	guildID := snowflakeID(b.Config.DiscordGuildID)

@@ -110,7 +110,7 @@ func (b *Bot) handleKillLeaderboardSetup(s *bot.Client, i *events.ApplicationCom
 	}
 
 	_ = editDeferredResponse(s, i, fmt.Sprintf(
-		"Kill leaderboard initialized. Scanned %d channels/threads and %d messages; imported %d confirmed kills. %d historical confirmations could not be attributed because their source messages were unavailable. New successful eliminations will now be counted automatically. Use `>>klb` to view the leaderboard.",
+		"Kill leaderboard initialized. Scanned %d accessible channels/threads and %d messages; imported %d confirmed kills. %d historical confirmations could not be attributed because their source messages were unavailable. New successful eliminations will now be counted automatically. Use `>>klb` to view the leaderboard.",
 		stats.channels, stats.messages, stats.imported, stats.unresolved,
 	))
 }

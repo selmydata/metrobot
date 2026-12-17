@@ -63,11 +63,17 @@ type Bot struct {
 	nukeBusy             atomic.Bool
 	blackjackMu          sync.Mutex
 	blackjackGames       map[string]*blackjackGame
+	kudMu                sync.Mutex
+	kudGames             map[string]*kudGame
+	crashInputMu         sync.Mutex
+	crashInputs          []*crashInput
 	cooldownMu           sync.Mutex
 	cooldowns            map[string]time.Time
+	kudRecent            map[string][]time.Time // Stake times in the last kudBurstWindow, for burst slowdowns.
 	reminderMu           sync.Mutex
 	reminderTimers       map[int64]*time.Timer
 	wolframKey           atomic.Uint64
+	currencyMu           sync.Mutex
 	TimedBanRestorer     func()
 	ready                chan struct{}
 	readyOnce            sync.Once
@@ -182,6 +188,12 @@ func New(cfg *config.Config, database *db.DB, logger *zap.Logger,
 }
 
 func (b *Bot) Start() error {
+	if b.DB != nil {
+		if err := b.DB.RecoverKud(); err != nil {
+			return fmt.Errorf("recovering Kud escrow: %w", err)
+		}
+		go b.drainKudHourly()
+	}
 	ctx, cancel := context.WithTimeout(b.lifecycle, 30*time.Second)
 	defer cancel()
 	if err := b.Client.OpenGateway(ctx); err != nil {
@@ -207,6 +219,21 @@ func (b *Bot) Stop() {
 	b.stopOnce.Do(func() {
 		b.Logger.Info("shutting down discord bot")
 		b.cancelLifecycle()
+		b.kudMu.Lock()
+		for _, game := range b.kudGames {
+			if game.timer != nil {
+				game.timer.Stop()
+			}
+		}
+		b.kudGames = nil
+		b.kudMu.Unlock()
+		b.blackjackMu.Lock()
+		for _, game := range b.blackjackGames {
+			if game.timer != nil {
+				game.timer.Stop()
+			}
+		}
+		b.blackjackMu.Unlock()
 		// Stopped timers leave their rows in the database; they are restored on the next start.
 		b.reminderMu.Lock()
 		for _, timer := range b.reminderTimers {

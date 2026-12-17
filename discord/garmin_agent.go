@@ -50,9 +50,9 @@ var (
 	garminAIMathSubtractionPattern  = regexp.MustCompile(`[0-9]\s*-\s*[0-9]`)
 	garminAICommitRequestPattern    = regexp.MustCompile(`\bcommits?\b`)
 	garminGitHubSearchTermPattern   = regexp.MustCompile(`(?:[^\s"]+|"[^"]*")+`)
-	garminAITextActionLinePattern   = regexp.MustCompile(`(?im)^\s*(?:get_metrolist_changes|get_metrolist_commit|get_metrolist_issue|search_metrolist_code|get_metrolist_file|react_to_message|list_discord_emojis|view_discord_emoji|do_not_respond|remember_user_info|forget_user_info|search_github_repositories|get_github_repository|get_github_commits|get_github_file|search_web|read_channel_history|calculate_math|get_gsmarena_phone|get_nanoreview_device|get_technicalcity_device|get_metrolist_status|search_metrolist_issues|get_github_user|list_notes|get_note|get_discord_profile|search_discord_members|read_community_channel|load_skill|load_support_guide)\b[^\r\n]*(?:\r?\n|$)`)
+	garminAITextActionLinePattern   = regexp.MustCompile(`(?im)^\s*(?:get_metrolist_changes|get_metrolist_commit|get_metrolist_issue|search_metrolist_code|get_metrolist_file|quote_message|react_to_message|list_discord_emojis|view_discord_emoji|do_not_respond|warn_user|remember_user_info|forget_user_info|search_github_repositories|get_github_repository|get_github_commits|get_github_file|search_web|read_channel_history|calculate_math|get_gsmarena_phone|get_nanoreview_device|get_technicalcity_device|get_metrolist_status|search_metrolist_issues|get_github_user|list_notes|get_note|get_discord_profile|search_discord_members|read_community_channel|load_skill|load_support_guide)\b[^\r\n]*(?:\r?\n|$)`)
 	garminAIUserMemoryOfferPattern  = regexp.MustCompile(`(?i)\b(?:(?:do you want|would you like|want me|should i|shall i|can i|could i|may i)(?:\s+me)?\s+(?:to\s+)?(?:save|store|remember|retain|keep|note)\b|(?:do you want|would you like|want)\s+(?:this|that|it)\s+(?:saved|stored|remembered|retained|kept|noted)\b|(?:let me|how about i|i\s+(?:can|could|will|'ll|would like to|'d like to))\s+(?:save|store|remember|retain|keep|note)\s+(?:this|that|it|your)\b)`)
-	garminAIInternalToolNamePattern = regexp.MustCompile(`(?i)\b(?:get_metrolist_changes|get_metrolist_commit|get_metrolist_issue|search_metrolist_code|get_metrolist_file|do_not_respond|react_to_message|list_discord_emojis|view_discord_emoji|search_github_repositories|get_github_repository|get_github_commits|get_github_file|search_web|read_channel_history|calculate_math|get_gsmarena_phone|get_nanoreview_device|get_technicalcity_device|get_metrolist_status|search_metrolist_issues|get_github_user|list_notes|get_note|get_discord_profile|search_discord_members|read_community_channel|load_skill|load_support_guide)\b`)
+	garminAIInternalToolNamePattern = regexp.MustCompile(`(?i)\b(?:get_metrolist_changes|get_metrolist_commit|get_metrolist_issue|search_metrolist_code|get_metrolist_file|do_not_respond|warn_user|quote_message|react_to_message|list_discord_emojis|view_discord_emoji|search_github_repositories|get_github_repository|get_github_commits|get_github_file|search_web|read_channel_history|calculate_math|get_gsmarena_phone|get_nanoreview_device|get_technicalcity_device|get_metrolist_status|search_metrolist_issues|get_github_user|list_notes|get_note|get_discord_profile|search_discord_members|read_community_channel|load_skill|load_support_guide)\b`)
 	garminAIContextOnlyQueryPattern = regexp.MustCompile(`(?i)\b(?:(?:that|this|those|these|the(?: same)?)\s+(?:plugin|extension|package|library|project|repository|repo|app|tool|website|page|article|paper|image|picture|gif|one)|(?:to|for|of|about)\s+(?:it|them))\s*(?:,\s*)?(?:please)?[.!?]*$`)
 	garminDNRPattern                = regexp.MustCompile(`(?i)\bdnr\b`)
 )
@@ -88,6 +88,9 @@ func (b *Bot) runGarminAIWithMode(ctx context.Context, s *bot.Client, m *discord
 		if !strings.Contains(systemPrompt, cmd.GarminWebLookupRule) {
 			systemPrompt += "\n\n" + cmd.GarminWebLookupRule
 		}
+		if !strings.Contains(systemPrompt, cmd.GarminConversationRule) {
+			systemPrompt += "\n\n" + cmd.GarminConversationRule
+		}
 		systemPrompt += `
 
 Runtime conversation and retrieval guidance:
@@ -108,6 +111,7 @@ Do not run a public search for casual chat or channel-history summaries. Never s
 	if !strings.Contains(systemPrompt, cmd.GarminReplyStyle) {
 		systemPrompt += "\n\n" + cmd.GarminReplyStyle
 	}
+	systemPrompt += "\n\n" + garminModerationInstructions
 	if !appSupport {
 		systemPrompt += "\n\n" + cmd.GarminEmbedInstructions
 	}
@@ -137,14 +141,14 @@ Do not run a public search for casual chat or channel-history summaries. Never s
 	if appSupport {
 		discordContext += "\n\nFor support research, use short public symptom/feature keywords and synonyms against the fixed official Metrolist repository. Resolve a follow-up's topic from the supplied conversation without asking the user to repeat it. Never send personal details, credentials, private channel text or logs to public searches."
 	} else {
-		discordContext += "\n\nPublic lookup subjects and account values must come from the current user request or successful public lookup results from this request. GitHub search subjects must be contiguous phrases in one of those sources, optionally combined with fixed filters such as is:open; a named README may resolve to README.md. Never use retained conversation, Discord profiles, notes or private history as lookup arguments. Ask the user to restate a public subject when needed."
+		discordContext += "\n\nPublic lookup subjects and account values must come from the current user request or successful public lookup results from this request. GitHub search subjects must be contiguous phrases in one of those sources, optionally combined with fixed filters such as is:open; a named README may resolve to README.md. Never use retained conversation, Discord profiles, notes or private history as lookup arguments. These restrictions apply only to external lookups. Use supplied reply text and conversation to answer, explain or summarize without a lookup when possible. Ask for a public search subject only if an external lookup is necessary."
 	}
 	// Retention drops tool provenance, so prior chat is never authorized search text.
 	restrictWebQuery := len(messages) > 1 || m.ReferencedMessage != nil
 	if restrictWebQuery && !appSupport {
-		discordContext += "\n\nFor privacy, any web search query must exactly match this current user request, without text from earlier messages: " + mustJSON(webQuery) + ". If the subject is only in prior chat, ask the user to restate a self-contained public search subject."
+		discordContext += "\n\nFor privacy, any web search query must exactly match this current user request, without text from earlier messages: " + mustJSON(webQuery) + ". If an external lookup is necessary and its subject is only in prior chat, ask for a self-contained public search subject. This does not prevent answering from supplied context."
 		if webQuery == "" {
-			discordContext += "\nNo self-contained public search subject is named. Ask for the subject instead of searching or guessing a link."
+			discordContext += "\nNo self-contained public search subject is named. Answer from supplied context when possible; ask for a subject only if an external lookup is necessary. Never guess a link."
 		}
 	}
 	if ambient {
@@ -613,7 +617,7 @@ Do not run a public search for casual chat or channel-history summaries. Never s
 			}
 			if handled {
 				result.Unverified = appSupport && supportRetries > 0
-				result.Interacted = toolCall.Function.Name == "react_to_message"
+				result.Interacted = toolCall.Function.Name == "react_to_message" || toolCall.Function.Name == "warn_user" || toolCall.Function.Name == "quote_message"
 				result.Silent = true
 				result.Conversation = conversation
 				return result, nil
@@ -666,7 +670,7 @@ Do not run a public search for casual chat or channel-history summaries. Never s
 				}
 			}
 			if appSupport && toolCall.Function.Name == "get_metrolist_commit" && !failed {
-				conversation = append(conversation, cmd.GarminAIMessage{Role: "system", Content: "This patch is code-history evidence, not a diagnosis of this person. If the same commit appears in a verified published-nightly comparison and matches the reported symptom, offer a conditional trial: If you are on Metrolist stable with a published nightly asset, back up your library/settings and try the current linked nightly; it includes the verified change, and it is in development and may be unstable. Describe the change, not a definite or likely cause of their problem. Use the actual returned release/asset URL. Do not claim all nightlies after a date contain it. Otherwise ask the most useful missing detail."})
+				conversation = append(conversation, cmd.GarminAIMessage{Role: "system", Content: "This patch is code-history evidence, not a diagnosis of this person. If the same commit appears in a verified published-nightly comparison and matches the reported symptom, offer a conditional trial: If you are on Metrolist stable with a published nightly asset, try the current linked nightly, installed over stable; it includes the verified change, and it is in development and may be unstable. Describe the change, not a definite or likely cause of their problem. Use the actual returned release/asset URL. Do not claim all nightlies after a date contain it. Otherwise ask the most useful missing detail."})
 			}
 			if toolCall.Function.Name == "search_web" {
 				discordContext += garminWebSearchResultInstruction(garminUserText(messages))

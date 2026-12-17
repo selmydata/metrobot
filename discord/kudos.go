@@ -3,7 +3,6 @@ package discord
 import (
 	"fmt"
 	"math/rand/v2"
-	"strconv"
 	"strings"
 	"time"
 
@@ -34,7 +33,8 @@ func (b *Bot) handleCompoundSigmaCommands(s *bot.Client, m *discord.Message, con
 			return handled
 		}
 		content = rest
-		if b.handleSigmaCommand(s, m, strings.TrimSpace(command)) {
+		command = strings.TrimSpace(command)
+		if b.handleCurrencyConversion(s, m, command) || b.handleSigmaCommand(s, m, command) {
 			handled = true
 		}
 	}
@@ -56,6 +56,8 @@ func (b *Bot) handleSigmaCommand(s *bot.Client, m *discord.Message, content stri
 		b.handleDaily(s, m, userID)
 	case "lb":
 		b.handleKudosLeaderboard(s, m, userID)
+	case "dlb":
+		b.handleDebtLeaderboard(s, m)
 	case "starlb", "stars":
 		b.handleStarLeaderboard(s, m)
 	case "klb":
@@ -64,6 +66,22 @@ func (b *Bot) handleSigmaCommand(s *bot.Client, m *discord.Message, content stri
 		b.handleSlots(s, m, userID, args)
 	case "bj":
 		b.handleBlackjack(s, m, userID, args)
+	case "kud", "balance":
+		b.handleKudAccount(s, m)
+	case "shop":
+		b.handleKudShop(s, m, userID)
+	case "buy":
+		b.handleKudBuy(s, m, userID, args)
+	case "gc":
+		b.handleCookie(s, m, userID)
+	case "mines", "highlow", "hl", "fight", "plinko", "loan", "crash", "coins-crash":
+		if strings.EqualFold(name, "hl") {
+			name = "highlow"
+		}
+		if strings.EqualFold(name, "coins-crash") {
+			name = "crash"
+		}
+		b.handleKudGame(s, m, strings.ToLower(name), args)
 	case "rmme":
 		b.handleRemind(s, m, args)
 	default:
@@ -111,11 +129,11 @@ func (b *Bot) handleDaily(s *bot.Client, m *discord.Message, userID string) {
 	switch {
 	case err != nil:
 		b.Logger.Error("failed to claim daily kudos", zap.Error(err))
-		b.kudosText(s, m, "The kudos bank is down, try again in a bit.")
+		b.kudosText(s, m, "The Kud bank is down. Try again in a bit.")
 	case !ok:
-		b.kudosText(s, m, fmt.Sprintf("🕙 Your next daily is <t:%d:R>. Balance: **%d** kudos.", next.Unix(), balance))
+		b.kudosText(s, m, fmt.Sprintf("Your next daily is <t:%d:R>. Balance: **%s**.", next.Unix(), kudMoney(balance)))
 	default:
-		b.kudosText(s, m, fmt.Sprintf("🎉 You got **%d** kudos for a %d/10 streak. Balance: **%d**. Next daily <t:%d:R>.", amount, min(int(streak), 10), balance, next.Unix()))
+		b.kudosText(s, m, fmt.Sprintf("You got **%s** for a %d/10 streak. Balance: **%s**. Next daily <t:%d:R>. Active loan repayments apply automatically.", kudMoney(amount), min(int(streak), 10), kudMoney(balance), next.Unix()))
 	}
 }
 
@@ -123,21 +141,39 @@ func (b *Bot) handleKudosLeaderboard(s *bot.Client, m *discord.Message, userID s
 	entries, err := b.DB.KudosLeaderboard(10)
 	if err != nil {
 		b.Logger.Error("failed to load kudos leaderboard", zap.Error(err))
-		b.kudosText(s, m, "The kudos bank is down, try again in a bit.")
+		b.kudosText(s, m, "The Kud bank is down. Try again in a bit.")
 		return
 	}
 	var out strings.Builder
-	out.WriteString("**Kudos leaderboard**\n")
+	out.WriteString("**" + kudEmoji + " Kud leaderboard**\n")
 	if len(entries) == 0 {
-		out.WriteString("Nobody has kudos yet. Start with `>>daily`.\n")
+		out.WriteString("Nobody has " + kudEmoji + " Kud yet. Start with `>>daily`.\n")
 	}
 	for index, entry := range entries {
-		fmt.Fprintf(&out, "%d. <@%s> · %d\n", index+1, entry.UserID, entry.Balance)
+		fmt.Fprintf(&out, "%d. <@%s> · %s\n", index+1, entry.UserID, kudMoney(entry.Balance))
 	}
 	balance, balanceErr := b.DB.Kudos(userID)
 	rank, rankErr := b.DB.KudosRank(userID)
 	if balanceErr == nil && rankErr == nil && rank > 0 {
-		fmt.Fprintf(&out, "-# You: #%d · %d kudos", rank, balance)
+		fmt.Fprintf(&out, "-# You: #%d · %s", rank, kudMoney(balance))
+	}
+	b.kudosText(s, m, out.String())
+}
+
+func (b *Bot) handleDebtLeaderboard(s *bot.Client, m *discord.Message) {
+	entries, err := b.DB.DebtLeaderboard(10)
+	if err != nil {
+		b.Logger.Error("failed to load debt leaderboard", zap.Error(err))
+		b.kudosText(s, m, "The Kud bank is down. Try again in a bit.")
+		return
+	}
+	var out strings.Builder
+	out.WriteString("**Debt leaderboard**\n")
+	if len(entries) == 0 {
+		out.WriteString("Nobody has any unpaid Kud debt.\n")
+	}
+	for index, entry := range entries {
+		fmt.Fprintf(&out, "%d. <@%s> · %s owed\n", index+1, entry.UserID, kudMoney(entry.Debt))
 	}
 	b.kudosText(s, m, out.String())
 }
@@ -164,55 +200,26 @@ func (b *Bot) handleStarLeaderboard(s *bot.Client, m *discord.Message) {
 	b.kudosText(s, m, out.String())
 }
 
-// parseBet reads a bet ("100", "all"/"max", or empty) and deducts it. Like Sigma, a missing or unparseable
-// amount falls back to defaultBet. ok=false means the user was already told why the bet could not be placed.
-func (b *Bot) parseBet(s *bot.Client, m *discord.Message, userID, arg string) (int64, bool) {
-	var bet int64 = defaultBet
-	switch arg = strings.ToLower(arg); {
-	case arg == "all" || arg == "max":
-		balance, err := b.DB.Kudos(userID)
-		if err != nil {
-			b.Logger.Error("failed to read kudos", zap.Error(err))
-			b.kudosText(s, m, "The kudos bank is down, try again in a bit.")
-			return 0, false
-		}
-		if balance == 0 {
-			b.kudosText(s, m, "You have no kudos. Grab some with `>>daily`.")
-			return 0, false
-		}
-		bet = balance
-	case arg != "":
-		if parsed, err := strconv.ParseInt(arg, 10, 64); err == nil && parsed > 0 {
-			bet = parsed
-		}
-	}
-	_, ok, err := b.DB.SpendKudos(userID, bet)
+func (b *Bot) parseBet(s *bot.Client, m *discord.Message, userID, arg, game string) (int64, bool) {
+	bet, err := b.kudBet(userID, arg)
 	if err != nil {
-		b.Logger.Error("failed to spend kudos", zap.Error(err))
-		b.kudosText(s, m, "The kudos bank is down, try again in a bit.")
+		b.kudosText(s, m, err.Error())
 		return 0, false
 	}
-	if !ok {
-		balance, _ := b.DB.Kudos(userID)
-		b.kudosText(s, m, fmt.Sprintf("💸 You don't have **%d** kudos (balance: %d). Grab more with `>>daily`.", bet, balance))
+	if err := b.DB.HoldKud(game+":"+m.ID.String(), game, userID, bet); err != nil {
+		b.kudosText(s, m, "Couldn't reserve "+kudMoney(bet)+". Check `>>kud` and try again.")
+		return 0, false
 	}
-	return bet, ok
+	return bet, true
 }
 
-func (b *Bot) payKudos(userID string, amount int64) (int64, string) {
-	if amount <= 0 {
-		balance, err := b.DB.Kudos(userID)
-		if err != nil {
-			return 0, " Balance lookup failed, ping an admin."
-		}
-		return balance, ""
-	}
-	balance, err := b.DB.AddKudos(userID, amount)
+func (b *Bot) payKudos(gameID, userID string, amount int64) (int64, string) {
+	balances, err := b.DB.SettleKud(gameID, map[string]int64{userID: amount})
 	if err != nil {
 		b.Logger.Error("failed to pay kudos", zap.String("user", userID), zap.Int64("amount", amount), zap.Error(err))
-		return 0, " Payout failed, ping an admin."
+		return 0, " Settlement failed. Your stake remains held for recovery; contact staff."
 	}
-	return balance, ""
+	return balances[userID], ""
 }
 
 // --- Slots ---
@@ -229,31 +236,36 @@ var slotSymbols = []struct {
 	{"🐍", 0.9}, {"🍬", 0.925}, {"💎", 0.95}, {"🔰", 0.975}, {"⚜", 1.0},
 }
 
+// slotsScale trims Sigma's 170% RTP to about 97%, matching the other Kud games.
+const slotsScale = 0.57
+
 // slotWinnings returns the winnings (stake already spent) for the deciding middle row.
 func slotWinnings(row [3]int, bet int64) int64 {
 	three := float64(len(slotSymbols) * len(slotSymbols))
 	two := float64(len(slotSymbols) / 2)
 	switch a, b, c := row[0], row[1], row[2]; {
 	case a == b && b == c:
-		return int64(float64(bet) * slotSymbols[a].reward * three * 0.95)
+		return int64(float64(bet) * slotSymbols[a].reward * three * 0.95 * slotsScale)
 	case a == b || a == c:
-		return int64(float64(bet) * slotSymbols[a].reward * two * 0.9)
+		return int64(float64(bet) * slotSymbols[a].reward * two * 0.9 * slotsScale)
 	case b == c:
-		return int64(float64(bet) * slotSymbols[b].reward * two * 0.9)
+		return int64(float64(bet) * slotSymbols[b].reward * two * 0.9 * slotsScale)
 	}
 	return 0
 }
 
 func (b *Bot) handleSlots(s *bot.Client, m *discord.Message, userID, arg string) {
-	if wait, on := b.onCooldown("slots", userID); on {
-		b.kudosText(s, m, fmt.Sprintf("🕙 You can spin again in %s.", wait))
+	b.kudMu.Lock()
+	defer b.kudMu.Unlock()
+	if err := b.checkKudRateLimit(userID, "slots"); err != nil {
+		b.kudosText(s, m, err.Error())
 		return
 	}
-	bet, ok := b.parseBet(s, m, userID, arg)
+	bet, ok := b.parseBet(s, m, userID, arg, "slots")
 	if !ok {
 		return
 	}
-	b.setCooldown("slots", userID, slotsCooldown)
+	b.armKudRateLimit(userID, "slots", bet)
 	var grid [3][3]int
 	for row := range grid {
 		for col := range grid[row] {
@@ -261,13 +273,13 @@ func (b *Bot) handleSlots(s *bot.Client, m *discord.Message, userID, arg string)
 		}
 	}
 	winnings := slotWinnings(grid[1], bet)
-	balance, failure := b.payKudos(userID, winnings)
+	balance, failure := b.payKudos("slots:"+m.ID.String(), userID, winnings)
 	display := fmt.Sprintf("⏸%s⏸\n▶%s◀\n⏸%s⏸", slotRow(grid[0]), slotRow(grid[1]), slotRow(grid[2]))
-	outcome, accent := fmt.Sprintf("💣 You lost **%d** kudos.", bet), 0x232323
+	outcome, accent := "You lost **"+kudMoney(bet)+"**.", 0x232323
 	if winnings > 0 {
-		outcome, accent = fmt.Sprintf("💎 You won **%d** kudos!", winnings), 0x5dadec
+		outcome, accent = "Payout **"+kudMoney(winnings)+"**.", 0x5dadec
 	}
-	body := fmt.Sprintf("### 🎰 Slots\n%s\n%s Balance: **%d**.%s", display, outcome, balance, failure)
+	body := fmt.Sprintf("### Slots\n%s\n%s Balance: **%s**.%s\n-# Payouts include the stake. Active loan repayments apply automatically.", display, outcome, kudMoney(balance), failure)
 	b.kudosReply(s, m, discord.MessageCreate{
 		Flags: discord.MessageFlagIsComponentsV2,
 		Components: []discord.LayoutComponent{discord.ContainerComponent{
@@ -283,9 +295,9 @@ func slotRow(row [3]int) string {
 
 // --- Blackjack ---
 
-// shortcut: games live in memory, so a restart forfeits bets on open hands; persist them if restarts mid-game become common.
 type blackjackGame struct {
 	userID               string
+	id                   string
 	bet                  int64
 	deck, player, dealer []int
 	channelID, messageID snowflake.ID
@@ -373,8 +385,8 @@ func (g *blackjackGame) render(done bool, footer string) string {
 	if done {
 		dealer = fmt.Sprintf("%s (%d)", formatCards(g.dealer), handTotal(g.dealer))
 	}
-	return fmt.Sprintf("**Blackjack** · <@%s> bet %d kudos\nDealer: %s\nYou: %s (%d)%s",
-		g.userID, g.bet, dealer, formatCards(g.player), handTotal(g.player), footer)
+	return fmt.Sprintf("**Blackjack** · <@%s> bet %s\nDealer: %s\nYou: %s (%d)%s",
+		g.userID, kudMoney(g.bet), dealer, formatCards(g.player), handTotal(g.player), footer)
 }
 
 // finishBlackjack plays the dealer, pays out and forgets the game. Callers hold blackjackMu.
@@ -389,8 +401,8 @@ func (b *Bot) finishBlackjack(g *blackjackGame) string {
 		}
 	}
 	payout, outcome := blackjackPayout(g.player, g.dealer, g.bet)
-	balance, failure := b.payKudos(g.userID, payout)
-	return g.render(true, fmt.Sprintf("\n**%s** Balance: **%d**.%s", outcome, balance, failure))
+	balance, failure := b.payKudos(g.id, g.userID, payout)
+	return g.render(true, fmt.Sprintf("\n**%s** Payout **%s**. Balance: **%s**.%s\n-# Active loan repayments apply automatically.", outcome, kudMoney(payout), kudMoney(balance), failure))
 }
 
 func blackjackButtons(userID string, canDouble bool) []discord.LayoutComponent {
@@ -415,23 +427,24 @@ func (b *Bot) handleBlackjack(s *bot.Client, m *discord.Message, userID, arg str
 		b.kudosText(s, m, "Finish your current hand first.")
 		return
 	}
-	if wait, on := b.onCooldown("bj", userID); on {
+	if err := b.checkKudRateLimit(userID, "bj"); err != nil {
 		b.blackjackMu.Unlock()
-		b.kudosText(s, m, fmt.Sprintf("🕙 You can play again in %s.", wait))
+		b.kudosText(s, m, err.Error())
 		return
 	}
 	b.blackjackGames[userID] = &blackjackGame{userID: userID}
 	b.blackjackMu.Unlock()
 
-	bet, ok := b.parseBet(s, m, userID, arg)
+	bet, ok := b.parseBet(s, m, userID, arg, "bj")
 	b.blackjackMu.Lock()
 	defer b.blackjackMu.Unlock()
 	if !ok {
 		delete(b.blackjackGames, userID)
 		return
 	}
-	b.setCooldown("bj", userID, blackjackCooldown)
+	b.armKudRateLimit(userID, "bj", bet)
 	g := newBlackjackGame(userID, bet, rand.Perm(52))
+	g.id = "bj:" + m.ID.String()
 	b.blackjackGames[userID] = g
 	if isBlackjack(g.player) || isBlackjack(g.dealer) {
 		b.kudosText(s, m, b.finishBlackjack(g))
@@ -440,7 +453,9 @@ func (b *Bot) handleBlackjack(s *bot.Client, m *discord.Message, userID, arg str
 	msg, err := b.kudosReply(s, m, discord.MessageCreate{Content: g.render(false, ""), Components: blackjackButtons(userID, true)})
 	if err != nil {
 		delete(b.blackjackGames, userID)
-		b.payKudos(userID, bet)
+		if err := b.DB.RefundKud(g.id); err != nil {
+			b.Logger.Error("failed to refund unpublished blackjack", zap.Error(err))
+		}
 		return
 	}
 	g.channelID, g.messageID = msg.ChannelID, msg.ID
@@ -488,9 +503,9 @@ func (b *Bot) handleBlackjackComponent(s *bot.Client, i *events.ComponentInterac
 			respondEphemeral(s, i, "You can only double down on your first turn.")
 			return true
 		}
-		if _, ok, err := b.DB.SpendKudos(owner, g.bet); err != nil || !ok {
+		if err := b.DB.DoubleKudHold(g.id, owner); err != nil {
 			b.blackjackMu.Unlock()
-			respondEphemeral(s, i, "You don't have enough kudos to double down.")
+			respondEphemeral(s, i, "You need more "+kudEmoji+" Kud to double down, within the stake limit.")
 			return true
 		}
 		g.bet *= 2

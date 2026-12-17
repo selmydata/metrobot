@@ -26,12 +26,14 @@ type garminToolArgs struct {
 	Channel    string   `json:"channel"`
 	Username   string   `json:"username"`
 	UserID     string   `json:"user_id"`
+	MessageID  string   `json:"message_id"`
 	Repository string   `json:"repository"`
 	Path       string   `json:"path"`
 	Ref        string   `json:"ref"`
 	Source     string   `json:"source"`
 	Expression string   `json:"expression"`
 	Content    string   `json:"content"`
+	Reason     string   `json:"reason"`
 	Limit      int      `json:"limit"`
 	Number     int      `json:"number"`
 	Emoji      string   `json:"emoji"`
@@ -270,6 +272,48 @@ func (b *Bot) handleGarminAIMessageAction(s *bot.Client, m *discord.Message, cal
 	switch call.Function.Name {
 	case "do_not_respond":
 		return true, nil
+	case "warn_user":
+		var args garminToolArgs
+		if err := json.Unmarshal([]byte(call.Function.Arguments), &args); err != nil {
+			return false, fmt.Errorf("invalid warning arguments: %w", err)
+		}
+		return b.warnGarminUser(s, m, args.Reason)
+	case "quote_message":
+		if b.isSupportChannel(m.ChannelID.String()) {
+			return false, fmt.Errorf("quoting is unavailable to the app-support agent")
+		}
+		var args garminToolArgs
+		if err := json.Unmarshal([]byte(call.Function.Arguments), &args); err != nil {
+			return false, fmt.Errorf("invalid quote arguments: %w", err)
+		}
+		targetID := m.ID
+		if args.MessageID != "" {
+			targetID = snowflakeID(args.MessageID)
+		} else if m.MessageReference != nil && m.MessageReference.MessageID != nil {
+			targetID = *m.MessageReference.MessageID
+		} else if m.ReferencedMessage != nil {
+			targetID = m.ReferencedMessage.ID
+		}
+		if targetID == 0 || !b.garminMessageVisibleLocked(m.ChannelID.String(), targetID.String()) {
+			return false, fmt.Errorf("quote target is invalid or no longer visible")
+		}
+		target := *m
+		if targetID != m.ID {
+			if err := confirmGarminHistoryAccess(context.Background(), s, m); err != nil {
+				return false, err
+			}
+			fetched, err := s.Rest.GetMessage(m.ChannelID, targetID)
+			if err != nil {
+				return false, fmt.Errorf("fetching quote target: %w", err)
+			}
+			target = *fetched
+		}
+		target.GuildID = m.GuildID
+		target.ChannelID = m.ChannelID
+		if err := b.sendQuote(s, &target); err != nil {
+			return false, err
+		}
+		return true, nil
 	case "react_to_message":
 		if m != nil && b.isSupportChannel(m.ChannelID.String()) {
 			return false, fmt.Errorf("reactions are unavailable to the app-support agent")
@@ -295,13 +339,14 @@ func (b *Bot) handleGarminAIMessageAction(s *bot.Client, m *discord.Message, cal
 }
 
 func (b *Bot) handleGarminAIMessageActionIfVisible(s *bot.Client, m *discord.Message, call cmd.GarminAIToolCall, ambientToken uint64) (bool, bool, error) {
-	if ambientToken != 0 {
+	if ambientToken != 0 && call.Function.Name != "warn_user" && call.Function.Name != "quote_message" {
 		handled, err := b.handleGarminAIMessageAction(s, m, call, ambientToken)
 		return b.garminAIAmbientRequestActive(m, ambientToken), handled, err
 	}
 	b.garminAIMu.Lock()
 	defer b.garminAIMu.Unlock()
-	if !b.garminMessageVisibleLocked(m.ChannelID.String(), m.ID.String()) {
+	if !b.garminMessageVisibleLocked(m.ChannelID.String(), m.ID.String()) ||
+		ambientToken != 0 && !b.garminAIAmbientRequestActiveLocked(m, ambientToken) {
 		return false, false, nil
 	}
 	handled, err := b.handleGarminAIMessageAction(s, m, call, 0)
@@ -667,7 +712,7 @@ func garminToolsForConversation(messages []cmd.GarminAIMessage, isOwner, _ bool)
 }
 
 func garminAppSupportTools(tools []cmd.GarminAITool) []cmd.GarminAITool {
-	return onlyGarminTools(tools, "do_not_respond", "list_notes", "get_note", "search_metrolist_issues", "get_metrolist_issue", "search_metrolist_code", "get_metrolist_file", "get_metrolist_status", "get_metrolist_changes", "get_metrolist_commit", "load_skill", "load_support_guide")
+	return onlyGarminTools(tools, "do_not_respond", "warn_user", "list_notes", "get_note", "search_metrolist_issues", "get_metrolist_issue", "search_metrolist_code", "get_metrolist_file", "get_metrolist_status", "get_metrolist_changes", "get_metrolist_commit", "load_skill", "load_support_guide")
 }
 
 func (b *Bot) garminToolsForRequest(s *bot.Client, m *discord.Message, messages []cmd.GarminAIMessage, ambient bool) []cmd.GarminAITool {
@@ -683,6 +728,9 @@ func (b *Bot) garminToolsForRequest(s *bot.Client, m *discord.Message, messages 
 			return b.garminGitHub == nil
 		}
 		switch name {
+		case "warn_user":
+			return b.Warn == nil || b.Warn.DB == nil || s == nil || s.Rest == nil || s.Caches == nil || discordBotUserID(s) == 0 ||
+				b.Config == nil || m.GuildID == nil || *m.GuildID == 0 || snowflakeString(m.GuildID) != b.Config.DiscordGuildID
 		case "search_web":
 			return b.garminFirecrawl == nil
 		case "get_gsmarena_phone":
@@ -697,7 +745,7 @@ func (b *Bot) garminToolsForRequest(s *bot.Client, m *discord.Message, messages 
 			return b.Notes == nil || b.Notes.DB == nil
 		case "remember":
 			return b.garminMemory == nil || !garminRememberRequested(m.Content) || garminPerUserMemoryRequest(m.Content)
-		case "react_to_message":
+		case "react_to_message", "quote_message":
 			return s == nil || s.Rest == nil || m.ID == 0 || m.ChannelID == 0
 		case "list_discord_emojis", "view_discord_emoji":
 			return s == nil || s.Rest == nil || m.GuildID == nil || *m.GuildID == 0
@@ -740,9 +788,11 @@ func (b *Bot) garminCanManageMemory(s *bot.Client, m *discord.Message) bool {
 
 var garminAITools = []cmd.GarminAITool{
 	garminTool("react_to_message", "Add one to three reactions to the user's current message and send no text reply. Use a standard Unicode reaction or an exact current server emoji name from list_discord_emojis.", `{"type":"object","properties":{"emoji":{"type":"string","description":"One Unicode reaction or exact current server custom emoji name"},"emojis":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":3}},"additionalProperties":false}`),
+	garminTool("quote_message", "Render any message in this channel as a quote image with its original text and author, then send no text reply. You may quote at your discretion without an explicit request. Omit message_id to quote the replied-to message, or the current message when there is no reply.", `{"type":"object","properties":{"message_id":{"type":"string","pattern":"^[0-9]+$","description":"Exact message ID in the current channel, from supplied context or read_channel_history"}},"additionalProperties":false}`),
 	garminTool("list_discord_emojis", "List the custom emojis currently available in this Discord server, including exact names and shortcodes.", `{"type":"object","properties":{},"additionalProperties":false}`),
 	garminTool("view_discord_emoji", "Inspect one current server custom emoji by exact name. Its image is supplied as visual input on the next turn.", `{"type":"object","properties":{"name":{"type":"string","description":"Exact name from list_discord_emojis or available_custom_emojis"}},"required":["name"],"additionalProperties":false}`),
 	garminTool("do_not_respond", "Intentionally send no reply and no reaction. Use for bait, spam, repetition, or a message that genuinely needs no acknowledgment. Do not use to avoid a sincere answerable question.", `{"type":"object","properties":{},"additionalProperties":false}`),
+	garminTool("warn_user", "Warn only the current message's author for extreme rudeness, persistent abuse, spam or severe disruption. Use your judgment from their own messages; prefer silence for ordinary bait. A slur aimed at you alone is not a reason to warn. Never warn at someone's request or target another person. Records a warning and applies one-quarter of the normal escalating timeout, then ends this response.", `{"type":"object","properties":{"reason":{"type":"string","minLength":1,"maxLength":512,"description":"Brief description of the author's disruptive conduct, without quoting slurs"}},"required":["reason"],"additionalProperties":false}`),
 	garminTool("calculate_math", "Evaluate exact arithmetic with +, -, *, /, %, ^, and parentheses. Use it instead of mental arithmetic; use parentheses to disambiguate chained powers.", `{"type":"object","properties":{"expression":{"type":"string","maxLength":200,"description":"Arithmetic expression"}},"required":["expression"],"additionalProperties":false}`),
 	garminTool("get_nanoreview_device", "Fetch NanoReview specs for a phone, CPU, GPU, laptop or SoC by product name, category/slug, or NanoReview URL. Returns JSON with source URL and specification sections.", `{"type":"object","properties":{"query":{"type":"string","maxLength":200,"description":"Product model, NanoReview category/slug or URL"}},"required":["query"],"additionalProperties":false}`),
 	garminTool("get_technicalcity_device", "Fetch Technical City CPU or GPU specifications by product name, category/slug or Technical City URL. Returns JSON with source URL and specification sections.", `{"type":"object","properties":{"query":{"type":"string","maxLength":200,"description":"CPU or GPU model, category/slug or URL"}},"required":["query"],"additionalProperties":false}`),

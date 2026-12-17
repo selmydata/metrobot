@@ -2,12 +2,57 @@ package discord
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/MetrolistGroup/metrobot/cmd"
 )
+
+func TestGarminProjectAttributionOverridesStaleClaims(t *testing.T) {
+	const stale = "Nyx doesn't work on Metrolist. Nyx only maintains Metrobot."
+	for _, mode := range []string{"chat", "general", "custom prompt"} {
+		t.Run(mode, func(t *testing.T) {
+			b := garminDiscoveryTestBot(t)
+			if err := b.garminMemory.Replace(stale); err != nil {
+				t.Fatal(err)
+			}
+			m := garminHistoryTestMessage()
+			if mode == "general" {
+				m.ChannelID = snowflakeID(garminGeneralID)
+			}
+			if mode == "custom prompt" {
+				if err := b.DB.SetGarminSystemPrompt("You are Metrobot. " + stale); err != nil {
+					t.Fatal(err)
+				}
+			}
+			const question = "does Nyx work on Metrolist?"
+			m.Content = "garmin, are you sure?"
+			calls := 0
+			b.garminAI = garminAITestFunc(func(_ context.Context, request cmd.GarminAIRequest) (*cmd.GarminAICompletion, error) {
+				calls++
+				_, reference, ok := strings.Cut(request.SystemPrompt, "Verified project reference:")
+				if !ok || !strings.Contains(reference, "Nyx also develops and maintains Metrolist") || !strings.Contains(reference, "Creator credits are not an exhaustive maintainer list") {
+					t.Fatal("request lost verified contributor facts or inferred exclusive ownership from creator credits")
+				}
+				if !strings.Contains(request.Context, stale) {
+					t.Fatal("fixture did not include contradictory shared memory")
+				}
+				return &cmd.GarminAICompletion{Message: cmd.GarminAIMessage{Role: "assistant", Content: "yes, Nyx develops Metrolist and co-created Metrobot with Lamp."}}, nil
+			})
+			messages := []cmd.GarminAIMessage{
+				{Role: "user", Content: question},
+				{Role: "assistant", Content: stale},
+				{Role: "user", Content: "are you sure?"},
+			}
+			result, err := b.runGarminAI(context.Background(), nil, m, messages)
+			if err != nil || result == nil || result.Silent || calls != 1 {
+				t.Fatalf("contributor correction request failed: result=%+v calls=%d err=%v", result, calls, err)
+			}
+		})
+	}
+}
 
 func TestCasualChatCanCorrectLoginClaimAndRetrieveGuides(t *testing.T) {
 	for _, prompt := range []string{
@@ -98,5 +143,40 @@ func TestV14ProjectDetailsLoadOnDemand(t *testing.T) {
 	}
 	if strings.Contains(core, "SHA256SUMS") || strings.Contains(core, "F-Cast") || !strings.Contains(core, "public") {
 		t.Fatal("static prefix includes rare details or omits public status")
+	}
+}
+
+func TestGarminKnowsBuiltInKudGamesOnFollowup(t *testing.T) {
+	content, err := os.ReadFile("../garmin-memory.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	memory, err := cmd.NewGarminMemory(filepath.Join(t.TempDir(), "memory.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := memory.Replace(string(content)); err != nil {
+		t.Fatal(err)
+	}
+	b := &Bot{garminMemory: memory}
+	b.garminAI = garminAITestFunc(func(_ context.Context, request cmd.GarminAIRequest) (*cmd.GarminAICompletion, error) {
+		for _, fact := range []string{"its games are built in", ">>plinko 500", "every 50 Kud buys one ball", ">>kud", ">>mines", ">>highlow", ">>fight", ">>crash", ">>coins-crash", "15-second lobby", ">>loan @lender", "20%", "/help"} {
+			if !strings.Contains(request.Context, fact) {
+				t.Errorf("AI follow-up is missing economy fact %q", fact)
+			}
+		}
+		return &cmd.GarminAICompletion{Message: cmd.GarminAIMessage{Role: "assistant", Content: "yes, send `>>plinko` for one ball or `>>plinko 500` for ten."}}, nil
+	})
+	m := supportTestMessage(40)
+	m.ChannelID = snowflakeID(garminBotsID)
+	m.Content = "garmin, can i try?"
+	messages := []cmd.GarminAIMessage{
+		{Role: "user", Content: "Plinko?"},
+		{Role: "assistant", Content: "no plinko board built in"},
+		{Role: "user", Content: "can i try?"},
+	}
+	result, err := b.runGarminAI(context.Background(), nil, m, messages)
+	if err != nil || result == nil || result.Silent || !strings.Contains(result.Answer, ">>plinko") {
+		t.Fatalf("game follow-up failed: %+v, %v", result, err)
 	}
 }

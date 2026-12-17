@@ -1,11 +1,47 @@
 package discord
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/MetrolistGroup/metrobot/db"
 )
+
+func TestDebtLeaderboardReply(t *testing.T) {
+	ranked := fmt.Sprintf("**Debt leaderboard**\n1. <@3> · %s owed\n2. <@1> · %s owed\n", kudMoney(300), kudMoney(200))
+	for _, test := range []struct {
+		name, command, want string
+		closed              bool
+	}{
+		{"outstanding debt", ">>dlb", ranked, false},
+		{"inline and uppercase", "look {{>>DLB}}", ranked, false},
+		{"database unavailable", ">>dlb", "The Kud bank is down. Try again in a bit.", true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			b, client, delivery := kudTestBot(t)
+			for borrower, amount := range map[string]int64{"1": 500, "3": 300} {
+				if err := b.DB.FundKudLoan("2", borrower, amount); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := b.DB.AddKudos("1", 1500); err != nil {
+				t.Fatal(err)
+			}
+			if test.closed {
+				b.DB.Close()
+			}
+			message := kudTestMessage(30)
+			message.Content = test.command
+			b.onMessageCreate(client, message)
+			delivery.mu.Lock()
+			defer delivery.mu.Unlock()
+			if len(delivery.payloads) != 1 || delivery.payloads[0]["content"] != test.want {
+				t.Fatalf("replies = %#v, want %q", delivery.payloads, test.want)
+			}
+		})
+	}
+}
 
 func TestSlotsReturnToPlayer(t *testing.T) {
 	n := len(slotSymbols)
@@ -18,14 +54,13 @@ func TestSlotsReturnToPlayer(t *testing.T) {
 			}
 		}
 	}
-	// Sigma's slots are deliberately player-favored (gated by the 60s cooldown); winnings exceed stake overall.
-	if rtp := float64(paid) / float64(staked); rtp < 1.2 || rtp > 2.5 {
-		t.Fatalf("slots RTP = %.3f, expected Sigma's player-favored range", rtp)
+	if rtp := float64(paid) / float64(staked); rtp < 0.96 || rtp > 0.98 {
+		t.Fatalf("slots RTP = %.3f, want about 0.97", rtp)
 	}
-	if w := slotWinnings([3]int{0, 0, 0}, 100); w != int64(100*slotSymbols[0].reward*float64(n*n)*0.95) {
+	if w := slotWinnings([3]int{0, 0, 0}, 100); w != int64(100*slotSymbols[0].reward*float64(n*n)*0.95*slotsScale) {
 		t.Fatalf("three of a kind payout = %d", w)
 	}
-	if w := slotWinnings([3]int{5, 5, 1}, 100); w != int64(100*slotSymbols[5].reward*float64(n/2)*0.9) {
+	if w := slotWinnings([3]int{5, 5, 1}, 100); w != int64(100*slotSymbols[5].reward*float64(n/2)*0.9*slotsScale) {
 		t.Fatalf("pair payout = %d", w)
 	}
 	if w := slotWinnings([3]int{0, 1, 2}, 100); w != 0 {
